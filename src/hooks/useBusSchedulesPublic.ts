@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { supabase } from '@/integrations/supabase/client';
+import { supabase, isSupabaseConfigured } from '@/integrations/supabase/client';
+import { busLines as staticBusLines } from '@/data/busLines';
 import { toast } from 'sonner';
 
 export interface ScheduleItem {
@@ -68,6 +69,28 @@ function saveCache(data: CachedData) {
   }
 }
 
+function buildLocalFallbackData(): CachedData {
+  const schedules: CachedData['schedules'] = {};
+  const publicLines: PublicBusLine[] = staticBusLines.map((line) => {
+    schedules[line.id] = line.horarios;
+    return {
+      id: line.id,
+      numero: line.numero,
+      nome: line.nome,
+      via: line.via ?? null,
+      cor: line.cor,
+      directions: line.directions,
+      sonda_codigo_veiculo: null,
+    };
+  });
+  return {
+    lines: publicLines,
+    schedules,
+    specialDates: {},
+    cachedAt: new Date().toISOString(),
+  };
+}
+
 
 export function useBusSchedulesPublic() {
   const [lines, setLines] = useState<PublicBusLine[]>([]);
@@ -96,6 +119,10 @@ export function useBusSchedulesPublic() {
   }, []);
 
   const fetchFromDB = useCallback(async (): Promise<CachedData | null> => {
+    if (!isSupabaseConfigured) {
+      return buildLocalFallbackData();
+    }
+
     // Fetch all lines
     const { data: linesData, error: linesError } = await supabase
       .from('bus_lines')
@@ -103,7 +130,7 @@ export function useBusSchedulesPublic() {
       .order('numero');
 
     if (linesError) throw linesError;
-    if (!linesData || linesData.length === 0) return null;
+    if (!linesData || linesData.length === 0) return buildLocalFallbackData();
 
     // Fetch all schedules (paginated to bypass 1000-row default limit)
     let allSchedules: any[] = [];
@@ -269,13 +296,13 @@ export function useBusSchedulesPublic() {
           await syncFromServer('carga inicial', true);
         } catch {
           if (!cached) {
-            toast.error('Erro ao carregar horários');
+            applyData(buildLocalFallbackData());
           } else if (cacheIsStale) {
             toast.error('Não foi possível atualizar. Exibindo dados salvos no aparelho.');
           }
         }
       } else if (!cached) {
-        toast.error('Sem conexão e sem dados em cache');
+        applyData(buildLocalFallbackData());
       }
 
       setLoading(false);
@@ -286,6 +313,7 @@ export function useBusSchedulesPublic() {
 
   // Realtime: qualquer alteração nas tabelas públicas dispara um refetch completo (com debounce)
   useEffect(() => {
+    if (!isSupabaseConfigured) return;
     const scheduleRefetch = (table: string) => {
       console.log(`[REALTIME] Alteração detectada em ${table}`);
       if (debounceRef.current) clearTimeout(debounceRef.current);
